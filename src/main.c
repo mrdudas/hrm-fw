@@ -448,7 +448,13 @@ static void cap_ccc_changed(const struct bt_gatt_attr *a, uint16_t v) { cap_ccc 
  * Lets the app timestamp beats from the sensor's own clock instead of BLE reception
  * time, so a buffered/replayed stream keeps correct per-beat timing. Live, 1 record
  * per notify. Format agreed with the app side (hrv_app). */
-#define R_FIDUCIAL_DELAY_SAMPLES 25   /* detector lag: Levkov 20 ms + bandpass ~30 ms = 50 ms @500 Hz */
+/* Fiducial-to-streamed-R lag, MEASURED on real ECG: the R peak in the streamed
+ * (Levkov-notched) a1b20002 signal sits this many samples before the detector's
+ * energy-peak fiducial. The streamed ECG already carries the Levkov delay, so only
+ * the residual bandpass lag remains relative to it; measured +2 samples (std 0.8,
+ * n=52) vs the earlier 25 (which double-counted the Levkov 20 ms). Aligns
+ * r_sample_index onto the R as the app sees it in the ECG strip (~0 offset). */
+#define R_FIDUCIAL_DELAY_SAMPLES 2    /* samples @500 Hz (4 ms); measured on real signal */
 static uint8_t  cap_beat_ccc;
 static uint16_t beat_counter;
 static uint8_t  beat_buf[8];
