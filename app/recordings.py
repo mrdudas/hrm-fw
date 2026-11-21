@@ -198,6 +198,44 @@ def _activity(path):
     return {"t": out_t, "v": out_v, "spm": out_spm}
 
 
+def load_accel(outdir, ses):
+    """The accelerometer averaged to ACC_DEC_HZ (g, per axis), for the /dynamics
+    page's respiration and movement signals: {"t": [...], "x", "y", "z"}."""
+    if not SESSION_RE.match(ses):
+        raise ValueError("bad session id")
+    path = os.path.join(outdir, f"accel_{ses}.csv")
+    if not os.path.exists(path):
+        raise FileNotFoundError(ses)
+    return _cached(path, _accel_dec) or {"t": [], "x": [], "y": [], "z": []}
+
+
+ACC_DEC_HZ = 5
+
+
+def _accel_dec(path):
+    out = {"t": [], "x": [], "y": [], "z": []}
+    cur, n, sx, sy, sz = None, 0, 0.0, 0.0, 0.0
+    for r in _rows(path):
+        try:
+            t = float(r[0])
+            x, y, z = int(r[1]), int(r[2]), int(r[3])
+        except (ValueError, IndexError):
+            continue
+        b = int(t * ACC_DEC_HZ)
+        if b != cur:
+            if n:
+                out["t"].append(round((cur + 0.5) / ACC_DEC_HZ, 2))
+                out["x"].append(round(sx / n / ACC_G, 5))
+                out["y"].append(round(sy / n / ACC_G, 5))
+                out["z"].append(round(sz / n / ACC_G, 5))
+            cur, n, sx, sy, sz = b, 0, 0.0, 0.0, 0.0
+        n += 1
+        sx += x
+        sy += y
+        sz += z
+    return out
+
+
 # ---------- resting windows (daily summary page, /daily) ----------
 #
 # HRV from a random stretch of a recording says little: movement, posture and

@@ -471,6 +471,87 @@ long ≈ 970 ms, ratio 0.84, sinus ≈ 946 ms, S + L ≈ 1.85 × sinus → PAC; 
 the 1.5–2 s R-Rs of minutes 18–23 are artifacts; the 18-s ECG gap at 48.5 min
 makes no pause.
 
+## R-R dynamics: nonlinear methods in sliding windows
+
+`http://127.0.0.1:8770/dynamics` (**Dynamics** in the page headers; from the
+Recordings page it opens the selected period) applies methods beyond HRV /
+DFA / MFDFA to a recording's R-R series. Everything is computed in the browser
+(`static/dynamics.js`, own implementations, in a Web Worker), so nothing has to
+be installed. By default it uses the series with only errors replaced
+(PAC / PVC / alternans kept, as for the fractal measures); "corrected"
+replaces the ectopic beats too, "as recorded" uses nothing but the range check.
+
+Besides the R-R, two more signals per beat come from the chest
+accelerometer (`/api/sessions/<id>/accel`, averaged to 5 Hz):
+- **Respiration:** the band-passed accelerometer (15-s mean removed, 1-s
+  mean), projected on its dominant direction in 30-s blocks, clipped at
+  4 robust SDs. On the 2026-11-19 recording breathing was at 0.11–0.15 Hz.
+- **Movement:** the RMS of |a| around its 8-s mean.
+
+**Over time:** one value per window of N beats (default 300, every 30 beats).
+A window with more errors + lost beats than "max errors" is skipped. The lanes:
+- **R-R**, respiration and movement.
+- **HVG λ** (horizontal visibility graph; Luque 2009). The tail of the degree
+  distribution is exponential, and for i.i.d. noise λ = ln 3/2 = 0.405.
+  Below that: chaotic. Above: correlated noise. Much above: periodic.
+- **Ordinal patterns:** complexity C, and C above the 1/f^k-noise curve
+  (complexity–entropy plane, Rosso 2007, 4-beat patterns). Also forbidden
+  5-beat patterns as a z-score against shuffled data.
+- **Dispersion entropy** (Rostaghi & Azami 2016, 6 classes, m = 2).
+- **RCMSE complexity index** (Wu 2014, m = 2, r = 0.15 SD, scales 1–5).
+- **0–1 test K** (Gottwald & Melbourne, correlation method). K ≈ 0 means
+  regular, K ≈ 1 means chaotic *or* noisy.
+- **Forecasting:** simplex forecast skill ρ for the next beat (Sugihara–May,
+  embedding dimension E), and the S-map gain ρ(θ = 2) − ρ(0). A positive gain
+  means state-dependent, nonlinear dynamics.
+- **CCM** (convergent cross mapping; Sugihara 2012) between R-R and
+  respiration, both directions. "RR xmap resp" high means respiration is
+  written into the R-R dynamics (RSA).
+- **Distance correlation** of R-R with respiration and with movement.
+- **Matrix profile** of the whole recording (STOMP, z-normalised, "motif"
+  beats long; stretches with errors or breaks are left out). Low values are
+  repeating motifs, high values are discords (anomalies).
+
+**Selected period** (drag on any lane; at most the middle 1500 beats are
+analysed). Each method is compared with surrogates: shuffled data, and IAAFT
+(same values and power spectrum, nonlinear structure destroyed).
+- **Visibility graph:** degree distribution against the i.i.d. law. λ, with
+  IAAFT surrogates and the KL distance.
+- **Complexity–entropy plane:** the windows inside the period and the whole
+  period.
+- **All 120 5-beat ordinal patterns,** sorted, with the forbidden ones marked.
+  Their count is shown against shuffled and IAAFT surrogates.
+- **RCMSE over up to 20 scales,** against shuffled and IAAFT surrogates.
+- **0–1 test:** the (p, q) walk and the median K, plus the K of IAAFT surrogates.
+- **Forecasting:** simplex ρ against E (1–8), and S-map ρ against θ.
+- **Predictability test:** simplex skill of the data against 19 IAAFT
+  surrogates, as a z-score and a rank. A simplex / S-map forecaster stands in
+  for the LSTM / gradient boosting of the usual recipe.
+- **Hankel DMD** (16 delays, rank 10): a linear Koopman approximation.
+  Eigenvalues are shown on the unit circle, with frequencies in Hz via the
+  mean R-R. This is done for the R-R alone and with respiration.
+- **Persistent homology** (Vietoris–Rips H0 / H1). The delay embedding uses
+  E = 3, with τ where the autocorrelation drops below 1/e. 80 max-min
+  landmarks, triangles up to the enclosing radius. The longest loop is shown
+  against 9 IAAFT surrogates.
+- **Matrix profile of the period:** the best motif pair and the strongest
+  discord.
+- **CCM convergence curves:** R-R ↔ respiration and R-R ↔ movement, against
+  the library size.
+- **dCor and normalised HSIC over lags ±8 beats,** with 95 % permutation
+  thresholds (99 permutations) at lag 0.
+- **PCMCI with partial correlation** (Runge 2019, lags 1–6 beats,
+  α = 0.01): a causal graph of R-R, respiration and movement.
+- **SINDy** (STLSQ, polynomials up to degree 2). It fits the next R-R from
+  the last two R-Rs (and respiration) on the first 70 %, and is tested on the
+  rest against a linear model with the same inputs.
+
+Most of these tests assume long, stationary, clean series. On R-R they are
+best read as comparisons between periods and against the surrogates. On the
+2026-11-19 22:52 recording (13 min at rest) every window and the selection
+took a few seconds. On the whole 32-hour 2026-11-20 recording (86 000 beats)
+the windows plus the matrix profile took about 100 s.
+
 ## Packaging (optional, later)
 
 Can be bundled into a single executable with PyInstaller, e.g.:
@@ -495,13 +576,14 @@ app/
 ├── ble_source.py     # scan / connect / subscribe / auto-reconnect (bleak)
 ├── demo_source.py    # synthetic data generator (--demo)
 ├── webserver.py      # aiohttp: serves the dashboard + /ws, the review page + /api/sessions (+ /ecg raw window), /daily + /api/rest, /morph,
-│                     # /report; alternans cache (/api/alternans, /api/sessions/<id>/alternans), events, clips
+│                     # /report, /ectopy, /dynamics (+ /api/sessions/<id>/accel); alternans cache (/api/alternans, /api/sessions/<id>/alternans), events, clips
 ├── recordings.py     # reads saved sessions back for the review page (beats, lost-beat breaks, activity + cadence, raw ECG windows), resting windows for /daily
 ├── static/           # index.html + app.js + style.css (uPlot via CDN);
 │                     # review.html + review.js + hrv.js (HRV / DFA / MFDFA / Chhabra–Jensen), ecgview.js (raw ECG strip)
 │                     # morph.html + morph.js + dtw.js (beat timing against the averaged beat, DTW; runs in dtw_worker.js)
 │                     # alternans.js (RR alternans detector, split average), altview.js, altlive.js, altdaily.js, report.html + report.js
 │                     # ectopy.html + ectopy_page.js + ectopy.js (raw-ECG ectopy / bigeminy analysis; runs in ectopy_worker.js)
+│                     # dynamics.html + dynamics_page.js + dynamics.js (R-R nonlinear dynamics; runs in dynamics_worker.js)
 ├── recordings/       # CSV output (created on first run)
 ├── requirements.txt
 ├── install.sh / run.sh                 # Linux + macOS installer / launcher

@@ -27,10 +27,12 @@ def make_app(hub, log=print):
     app.router.add_get("/morph", _morph)
     app.router.add_get("/report", _report)
     app.router.add_get("/ectopy", _ectopy_page)
+    app.router.add_get("/dynamics", _dynamics_page)
     app.router.add_get("/api/current", _current)
     app.router.add_get("/api/sessions", _sessions)
     app.router.add_get("/api/sessions/{id}", _session)
     app.router.add_get("/api/sessions/{id}/ecg", _session_ecg)
+    app.router.add_get("/api/sessions/{id}/accel", _session_accel)
     app.router.add_get("/api/rest", _rest)
     app.router.add_get("/api/alternans", _alternans_all)
     app.router.add_get("/api/sessions/{id}/alternans", _alternans_get)
@@ -46,7 +48,7 @@ def make_app(hub, log=print):
 async def _no_cache(request, response):
     """Make the browser revalidate the dashboard files on every load, so a
     `git pull` takes effect on a normal reload (no stale cached app.js)."""
-    if request.path in ("/", "/review", "/daily", "/morph", "/report", "/ectopy") or request.path.startswith("/static/"):
+    if request.path in ("/", "/review", "/daily", "/morph", "/report", "/ectopy", "/dynamics") or request.path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-cache"
 
 
@@ -82,6 +84,10 @@ async def _ectopy_page(request):
     return web.FileResponse(os.path.join(STATIC_DIR, "ectopy.html"))
 
 
+async def _dynamics_page(request):
+    return web.FileResponse(os.path.join(STATIC_DIR, "dynamics.html"))
+
+
 def _outdir(request):
     return request.app["hub"].recorder.outdir
 
@@ -104,6 +110,17 @@ async def _session(request):
         raise web.HTTPBadRequest(text="bad session id")
     except FileNotFoundError:
         raise web.HTTPNotFound(text="no such session")
+    return web.json_response(data, dumps=lambda o: json.dumps(o, separators=(",", ":")))
+
+
+async def _session_accel(request):
+    """The session's accelerometer averaged to 5 Hz (dynamics page: respiration, movement)."""
+    try:
+        data = await asyncio.to_thread(recordings.load_accel, _outdir(request), request.match_info["id"])
+    except ValueError:
+        raise web.HTTPBadRequest(text="bad session id")
+    except FileNotFoundError:
+        raise web.HTTPNotFound(text="no accelerometer data")
     return web.json_response(data, dumps=lambda o: json.dumps(o, separators=(",", ":")))
 
 

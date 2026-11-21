@@ -432,6 +432,7 @@
     for (const u of lanes) u.setScale("x", { min: a, max: b });
     if (ov) ov.redraw(false);
     setText("sel-text", `${fmtTime(a, true)} – ${fmtTime(b, true)} · ${fmtDur(b - a)}`);
+    $("nav-dyn").href = `/dynamics#s=${ses.id}&a=${Math.floor(a)}&b=${Math.ceil(b)}`;
     const v = EcgView.view();
     if (v && (v[1] < a || v[0] > b)) EcgView.goTo(a + (v[1] - v[0]) / 2);
     writeHash();

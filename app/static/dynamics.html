@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>HRM Raw RR — R-R dynamics</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/uplot@1.6.31/dist/uPlot.min.css">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="review">
+<header>
+  <div class="brand">
+    <span class="logo">&#9829;</span>
+    <span>HRM Raw RR — R-R dynamics</span>
+  </div>
+  <div class="header-right">
+    <div class="device">
+      <select id="d-ses" title="Saved session"></select>
+      <button id="d-run" class="tool-btn" title="Load the recording and run the sliding-window analysis">Analyse</button>
+    </div>
+    <a class="tool-btn nav-link" id="d-review" href="/review">Recordings</a>
+    <a class="tool-btn nav-link" href="/daily">Daily</a>
+    <a class="tool-btn nav-link" href="/">Live dashboard</a>
+  </div>
+</header>
+
+<main>
+  <section class="card wide">
+    <div class="card-head">
+      <h2 title="Nonlinear dynamics of the beat-to-beat series beyond HRV / DFA: visibility graphs, ordinal patterns, entropies, the 0-1 test, motifs, forecasting, cross mapping, causal discovery, sparse models, Koopman modes and topology. Respiration and movement come from the chest accelerometer.">R-R dynamics · sliding windows</h2>
+      <span class="hint" id="d-info">choose a recording</span>
+    </div>
+    <div class="rv-tools" style="justify-content:flex-start; margin-bottom:10px">
+      <label title="Which R-R series: errors only replaced (PAC / PVC / alternans kept, as for the fractal measures), corrected (ectopic beats replaced too), or as recorded">series
+        <select id="d-series"><option value="fr">errors replaced (ectopic kept)</option><option value="cl">corrected (ectopic replaced)</option><option value="raw">as recorded</option></select></label>
+      <label title="Beats per window">window <input id="d-w" type="number" min="150" max="2000" step="50" value="300" style="width:64px"> beats</label>
+      <label title="Beats between window starts">step <input id="d-s" type="number" min="5" max="500" step="5" value="30" style="width:56px"></label>
+      <label title="Embedding dimension for forecasting and cross mapping">E <input id="d-e" type="number" min="2" max="8" value="3" style="width:42px"></label>
+      <label title="Subsequence length of the matrix profile (beats)">motif <input id="d-m" type="number" min="8" max="200" value="30" style="width:52px"> beats</label>
+      <label title="A window with more errors + lost beats than this is skipped">max errors <input id="d-bad" type="number" min="0" max="50" value="5" style="width:42px"> %</label>
+      <span class="hint rv-progress" id="d-prog"></span>
+    </div>
+    <div id="d-key" class="hint" style="margin-bottom:4px"></div>
+    <div id="d-lanes"></div>
+    <p class="hint">Each value is one window of beats, plotted at its middle. Drag on any chart: analyse that period in detail below · double-click: the whole recording. Lanes without values: too many errors / lost beats, or no accelerometer data.</p>
+  </section>
+
+  <section class="card wide">
+    <div class="card-head">
+      <h2>Selected period</h2>
+      <span class="hint" id="d-selinfo">drag on a chart above</span>
+    </div>
+    <div id="d-stats" class="rv-stats"></div>
+    <div class="rv-plots" id="d-plots">
+      <figure><figcaption title="Horizontal visibility graph: two beats are linked if every R-R between them is shorter than both. For independent random values P(k) = (1/3)(2/3)^(k−2), i.e. exponential with λ = ln 3/2 = 0.405 (dashed). λ below: chaotic; above: correlated (coloured) noise; much above: periodic.">Visibility graph degree distribution</figcaption><canvas id="p-hvg"></canvas></figure>
+      <figure><figcaption title="Complexity–entropy plane (Bandt–Pompe, Rosso 2007), patterns of 4 successive R-Rs. Blue curve: correlated 1/f^k noises, orange: chaotic maps. Above the blue curve: more structure than any such noise. Green: the windows in the period; red: the whole period.">Complexity–entropy plane</figcaption><canvas id="p-ce"></canvas></figure>
+      <figure><figcaption title="How often each of the 120 orderings of 5 successive R-Rs occurs (sorted). Red ticks: patterns that never occur. Deterministic dynamics has forbidden patterns; the dashed line is the count expected from shuffled data of the same length.">Ordinal patterns (5 beats) · forbidden</figcaption><canvas id="p-ord"></canvas></figure>
+      <figure><figcaption title="Refined composite multiscale sample entropy (m = 2, r = 0.15 SD) against the time scale (beats averaged). Healthy, complex dynamics stays high over scales; white noise (shuffled) falls; IAAFT keeps the linear correlations only.">Multiscale entropy (RCMSE)</figcaption><canvas id="p-mse"></canvas></figure>
+      <figure><figcaption title="0–1 test (Gottwald–Melbourne): the series drives a walk (p, q). Bounded walk: regular dynamics, K ≈ 0; diffusing walk: K ≈ 1, chaotic — or noisy. Compare with the surrogates: K of real chaos does not need noise to be 1.">0–1 test for chaos</figcaption><canvas id="p-01"></canvas></figure>
+      <figure><figcaption title="Simplex forecast skill ρ of the next R-R against the embedding dimension E (left), and S-map skill against the nonlinearity θ (right). Skill rising with θ: state-dependent, nonlinear dynamics; flat or falling: linear is as good.">Forecasting: simplex · S-map</figcaption><canvas id="p-fc"></canvas></figure>
+      <figure><figcaption title="Predictability test: forecast skill of the data (red) against IAAFT surrogates (grey: same values and power spectrum, nonlinear structure destroyed). Data above all surrogates: learnable nonlinear structure.">Predictability vs surrogates</figcaption><canvas id="p-pred"></canvas></figure>
+      <figure><figcaption title="Hankel DMD (a linear Koopman approximation from delay coordinates): eigenvalues on the unit circle. Angle = frequency (labels in Hz via the mean R-R), radius = growth (1 = sustained, inside = decaying). Respiration (RSA) usually gives a pair at 0.15–0.4 Hz.">Koopman / DMD eigenvalues</figcaption><canvas id="p-dmd"></canvas></figure>
+      <figure><figcaption title="Persistent homology of the delay embedding (E = 3): each H1 point is a loop in the shape of the dynamics, born and filled at those scales; far from the diagonal = robust loop (periodic / quasi-periodic). Grey band: the longest loop of IAAFT surrogates.">Topology: persistence diagram</figcaption><canvas id="p-tda"></canvas></figure>
+      <figure><figcaption title="Matrix profile: for every stretch of beats, the distance to its most similar other stretch (z-normalised). Low: a repeating motif (blue pair), high: a discord, an anomaly (red).">Matrix profile · motif · discord</figcaption><canvas id="p-mp"></canvas></figure>
+      <figure><figcaption title="Convergent cross mapping: how well one variable's past states (its shadow manifold) estimate the other, against library size. Skill that grows and converges as the library grows: the estimated variable drives the other one. 'RR xmap resp' high: respiration drives the R-R (RSA).">Convergent cross mapping</figcaption><canvas id="p-ccm"></canvas></figure>
+      <figure><figcaption title="Distance correlation (solid) and normalised HSIC (dashed) between R-R and respiration / movement at lags (positive: the other variable leads). Dots: 95 % permutation threshold at lag 0. Both detect any kind of dependence, not just linear.">Dependence: dCor · HSIC over lags</figcaption><canvas id="p-dep"></canvas></figure>
+      <figure><figcaption title="PCMCI (Runge 2019) with partial correlation: links that survive conditioning on the other variables' pasts (α = 0.01). Arrow labels: lags in beats; colour: sign (red +, blue −); width: strength. Self-links: memory of a variable.">Causal graph (PCMCI)</figcaption><canvas id="p-pcmci"></canvas></figure>
+      <figure><figcaption title="SINDy: a sparse polynomial map for the next R-R from the last two (and respiration), fitted on the first 70 % and tested on the rest. A short equation that predicts well = strong regularity.">Sparse model (SINDy)</figcaption><div id="p-sindy" class="hint" style="padding:8px; font-size:13px; line-height:1.6"></div></figure>
+    </div>
+    <p class="hint" id="d-note">Not a diagnostic device. Most of these tests were made for long, stationary, noise-free series; on R-R they are best read as comparisons — between periods, and against the surrogates shown.</p>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/uplot@1.6.31/dist/uPlot.iife.min.js"></script>
+<script src="/static/hrv.js"></script>
+<script src="/static/alternans.js"></script>
+<script src="/static/chaos.js"></script>
+<script src="/static/dynamics.js"></script>
+<script src="/static/dynamics_page.js"></script>
+</body>
+</html>
