@@ -32,7 +32,7 @@ Bluetooth share a radio), so the bursty packets scroll smoothly.
   | HP comp  | `a1b20005-…` (read + write) | u8 flags (bit0 shelf comp, bit1 0.5 Hz high-pass; bit7 in a write = reset to defaults), u16 fc, u16 f0, u16 hpf in 0.1 Hz — read on connect, written only from the dashboard's "strap comp" control (↺ = defaults). Current firmware keeps it in flash across reboots and sleep; older firmware falls back to 5.0 Hz on every reboot |
   | Accel    | `a1b30002-…`        | ~25 Hz; legacy int16 x/y/z + u16 steps (8 B), or batched `u8 n, n×(x,y,z), u16 steps[, u16 ecg_seq, u8 ecg_off]` — v2 carries the ECG position of the last sample, so accel is drawn on the ECG clock |
   | Ectopy   | `a1b40002-…`        | PVC/PAC/artifact classifier + burden |
-  | Beat     | `a1b20006-…` (notify + read) | 8 B per beat (one per notify, live; parsed as n × 8 B): u16 counter (+1 per beat, wraps), u32 r_sample_index (the R peak in the strap's output-sample count since boot, the raw-ECG epoch: seq × raw_batch + offset; firmware already back-dates the detector's fiducial by 50 ms = 25 samples @ 500 Hz, so it is the true R), u16 RR in 1/1024 s (same as 0x2A37). Newer firmware only |
+  | Beat     | `a1b20006-…` (notify + read) | 8 B per beat (one per notify, live; parsed as n × 8 B): u16 counter (+1 per beat, wraps), u32 r_sample_index (the R peak in the strap's output-sample count since boot, the raw-ECG epoch: seq × raw_batch + offset; firmware back-dates the detector's fiducial by R_FIDUCIAL_DELAY_SAMPLES = 2 (~4 ms @ 500 Hz) so it lands on the R of the streamed ECG; firmware before 41fcfc3 used 25 (double-counting the mains notch, which the streamed ECG already has) and puts r_sample_index 23 samples = 46 ms before the R), u16 RR in 1/1024 s (same as 0x2A37). Newer firmware only |
   | Battery  | `0x2A19`            | 1 byte percent (read + notify) |
 - **Auto-reconnects** if the BLE link drops (quick retry, then once a minute).
 - Records each stream to a timestamped CSV in `recordings/`, flushed after every
@@ -65,7 +65,7 @@ Bluetooth share a radio), so the bursty packets scroll smoothly.
     `tools/check_beats.py recordings/beat_<session>.csv` checks a recording:
     counter gaps, r_sample_index monotonic and consistent with rr_ms, and the
     R peak's position relative to `ecg_index` (a constant offset there means
-    the strap's 50 ms fiducial delay needs adjusting).
+    the strap's fiducial delay needs adjusting; about +23 samples = firmware still on the old value of 25).
   - `meta_<session>.json` — `{"ecg_fs": …}`, the ECG sample rate used for the
     session (read by `tools/analyze_recording.py`)
 - Live dashboard at **http://localhost:8770** (opened automatically): rolling

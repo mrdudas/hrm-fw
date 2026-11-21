@@ -156,8 +156,9 @@ def parse_beat(b: bytes) -> list:
       u16 counter        +1 per accepted beat, wraps
       u32 r_sample_index the R peak's index in the strap's output-sample count
                          since boot (same epoch as the raw-ECG packets: seq *
-                         raw_batch + offset), already back-dated by the
-                         detector's 50 ms filter delay, so it is the true R
+                         raw_batch + offset), back-dated by the detector's
+                         lag behind the streamed ECG (2 samples; firmware
+                         before 41fcfc3: 25, i.e. 23 samples before the R)
       u16 rr_1024        the RR in 1/1024 s, the same value as on 0x2A37
     Returns [{"counter", "r_index", "rr_ms"}, ...]."""
     b = bytes(b)
