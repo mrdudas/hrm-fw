@@ -4,6 +4,8 @@ Runs in the same asyncio loop as the data source. Each connected page registers
 with the hub, receives an immediate snapshot, then streams live events.
 """
 import asyncio
+import base64
+import hmac
 import json
 import os
 import time
@@ -15,11 +17,64 @@ import recordings
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 
-def make_app(hub, log=print):
-    app = web.Application()
+PAGES = {"/review": "review.html", "/daily": "daily.html", "/morph": "morph.html",
+         "/report": "report.html", "/ectopy": "ectopy.html", "/dynamics": "dynamics.html"}
+LIVE_LINK = '<a class="tool-btn nav-link" href="/">Live dashboard</a>'
+
+
+def make_app(hub, log=print, outdir=None, viewer=False, auth=None):
+    """hub: the live data hub (None with viewer=True). viewer: serve only the
+    analysis pages of the recordings in outdir, read-only -- no live dashboard,
+    no WebSocket, nothing written. auth: (user, password) for HTTP Basic auth."""
+    app = web.Application(middlewares=[_basic_auth(auth)] if auth else [])
     app["hub"] = hub
     app["log"] = log
     app["ws_seq"] = 0
+    app["outdir"] = outdir or hub.recorder.outdir
+    app["viewer"] = viewer
+    if viewer:
+        app.router.add_get("/", _to_review)
+        for path, name in PAGES.items():
+            app.router.add_get(path, _viewer_page(name))
+        app.router.add_get("/api/current", _no_current)
+        _api_routes(app, write=False)
+    else:
+        _live_routes(app)
+    app.router.add_static("/static/", STATIC_DIR, name="static")
+    app.on_response_prepare.append(_no_cache)
+    return app
+
+
+def _basic_auth(auth):
+    want = "Basic " + base64.b64encode(f"{auth[0]}:{auth[1]}".encode()).decode()
+
+    @web.middleware
+    async def mw(request, handler):
+        if not hmac.compare_digest(request.headers.get("Authorization", "").encode(), want.encode()):
+            raise web.HTTPUnauthorized(headers={"WWW-Authenticate": 'Basic realm="HRV"'})
+        return await handler(request)
+    return mw
+
+
+async def _to_review(request):
+    raise web.HTTPFound("/review")
+
+
+async def _no_current(request):
+    """Viewer: nothing is being recorded here."""
+    return web.json_response({"id": None})
+
+
+def _viewer_page(name):
+    """An analysis page without the link to the live dashboard (there is none here)."""
+    async def handler(request):
+        with open(os.path.join(STATIC_DIR, name), encoding="utf-8") as f:
+            html = f.read()
+        return web.Response(text=html.replace(LIVE_LINK, ""), content_type="text/html")
+    return handler
+
+
+def _live_routes(app):
     app.router.add_get("/", _index)
     app.router.add_get("/ws", _ws_handler)
     app.router.add_get("/review", _review)
@@ -29,6 +84,10 @@ def make_app(hub, log=print):
     app.router.add_get("/ectopy", _ectopy_page)
     app.router.add_get("/dynamics", _dynamics_page)
     app.router.add_get("/api/current", _current)
+    _api_routes(app, write=True)
+
+
+def _api_routes(app, write):
     app.router.add_get("/api/sessions", _sessions)
     app.router.add_get("/api/sessions/{id}", _session)
     app.router.add_get("/api/sessions/{id}/ecg", _session_ecg)
@@ -36,13 +95,11 @@ def make_app(hub, log=print):
     app.router.add_get("/api/rest", _rest)
     app.router.add_get("/api/alternans", _alternans_all)
     app.router.add_get("/api/sessions/{id}/alternans", _alternans_get)
-    app.router.add_put("/api/sessions/{id}/alternans", _alternans_put)
     app.router.add_get("/api/sessions/{id}/events", _events_get)
-    app.router.add_post("/api/sessions/{id}/events", _events_add)
-    app.router.add_post("/api/sessions/{id}/clip", _clip)
-    app.router.add_static("/static/", STATIC_DIR, name="static")
-    app.on_response_prepare.append(_no_cache)
-    return app
+    if write:
+        app.router.add_put("/api/sessions/{id}/alternans", _alternans_put)
+        app.router.add_post("/api/sessions/{id}/events", _events_add)
+        app.router.add_post("/api/sessions/{id}/clip", _clip)
 
 
 async def _no_cache(request, response):
@@ -89,7 +146,7 @@ async def _dynamics_page(request):
 
 
 def _outdir(request):
-    return request.app["hub"].recorder.outdir
+    return request.app["outdir"]
 
 
 async def _current(request):
@@ -212,7 +269,7 @@ async def _clip(request):
 
 def _schedule_clip(app, ses, a, b, name, info):
     log = app["log"]
-    outdir = app["hub"].recorder.outdir
+    outdir = app["outdir"]
 
     async def job():
         await asyncio.sleep(max(0.0, b + 3 - time.time()))   # the recorder flushes every packet

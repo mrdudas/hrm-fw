@@ -13,6 +13,9 @@ Usage:
     python app.py --no-open       # don't auto-open the browser
     python app.py --browser default   # Mac: default browser instead of the dedicated Chrome window
     python app.py --port 8770     # change the web server port
+    python app.py --viewer --host 127.0.0.1 --port 8771
+                                  # server mode: browse the recordings read-only,
+                                  # analysis pages only, no BLE (see README)
 """
 import argparse
 import asyncio
@@ -104,6 +107,26 @@ async def run_dashboard(args):
         log("stopped; CSV files closed.")
 
 
+async def run_viewer(args):
+    """Analysis pages of the recordings in args.recordings, read-only; no BLE,
+    no recorder. For running on a server behind a reverse proxy."""
+    auth = None
+    if args.auth_file:
+        with open(args.auth_file) as f:
+            user, _, pw = f.readline().strip().partition(":")
+        if not user or not pw:
+            sys.exit(f"{args.auth_file}: one line user:password expected")
+        auth = (user, pw)
+    app = make_app(None, log=log, outdir=args.recordings, viewer=True, auth=auth)
+    runner = await start_server(app, args.host, args.port)
+    log(f"viewer at http://{args.host}:{args.port} -- {args.recordings}, read-only"
+        + (", basic auth" if auth else ""))
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await runner.cleanup()
+
+
 def parse_args(argv):
     p = argparse.ArgumentParser(description="HRM Raw RR dashboard + recorder")
     p.add_argument("--demo", action="store_true",
@@ -125,6 +148,11 @@ def parse_args(argv):
                    help=f"web port (default {PORT})")
     p.add_argument("--recordings", default=RECORDINGS_DIR, metavar="DIR",
                    help="where sessions are recorded and reviewed from (default: recordings/)")
+    p.add_argument("--viewer", action="store_true",
+                   help="server mode: serve only the analysis pages of --recordings, "
+                        "read-only, without BLE or recording")
+    p.add_argument("--auth-file", metavar="FILE",
+                   help="--viewer: require HTTP Basic auth with the user:password in FILE")
     p.add_argument("--no-open", action="store_true",
                    help="do not auto-open the browser")
     p.add_argument("--browser", choices=("auto", "default", "chrome-gpu"), default="auto",
@@ -139,6 +167,8 @@ def main():
     try:
         if args.scan:
             asyncio.run(run_scan())
+        elif args.viewer:
+            asyncio.run(run_viewer(args))
         else:
             asyncio.run(run_dashboard(args))
     except KeyboardInterrupt:

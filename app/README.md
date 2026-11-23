@@ -122,6 +122,23 @@ python app.py --no-open --port 9000         # don't open a browser, custom port
 Then open http://localhost:8770 (done automatically unless `--no-open`).
 Wear the strap and move it a little to wake it if the scan doesn't find it.
 
+### Viewer mode (server)
+
+`--viewer` serves only the analysis pages (Recordings, Daily, Ectopy,
+Dynamics, Morph, Report) of the sessions in `--recordings`, read-only: no
+BLE, no recorder, no WebSocket, and the write endpoints (alternans cache,
+events, clips) are not there, so the alternans result is recomputed in the
+browser each time. `/` goes to `/review`, and the "Live dashboard" link is
+left out. It can read the folder a live app is recording into; the session
+being recorded shows up as of its last reload.
+
+    python app.py --viewer --host 127.0.0.1 --port 8771 --recordings /path/to/recordings
+
+Meant to sit behind a reverse proxy that does TLS and access control (the
+data is health data). `--auth-file FILE` (one line `user:password`) adds
+HTTP Basic auth in the app itself where there is no such proxy.
+`tools/hrm-viewer.service` is a systemd user unit for it.
+
 ### Demo mode
 
 `--demo` streams a plausible synthetic ECG (250 Hz), HR/RR beats with
@@ -568,7 +585,7 @@ binary — the `--add-data` flag above does that.
 
 ```
 app/
-├── app.py            # entry point: CLI, wires server + data source, opens browser
+├── app.py            # entry point: CLI, wires server + data source, opens browser; --viewer: read-only analysis server
 ├── config.py         # UUIDs, device name, sample rates
 ├── parsers.py        # exact byte-layout parsers (match ~/hrm-fw/host/)
 ├── recorder.py       # per-stream CSV writer (flushes every packet)

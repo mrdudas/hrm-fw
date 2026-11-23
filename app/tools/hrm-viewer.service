@@ -1,0 +1,21 @@
+# systemd user unit: the read-only recordings viewer (app.py --viewer).
+# Runs from its own worktree of main so a branch checked out in the working
+# copy does not change it; reads the working copy's recordings.
+#   git -C ~/hrm-fw worktree add --detach ~/hrm-viewer origin/main
+#   cp tools/hrm-viewer.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now hrm-viewer
+# update: git -C ~/hrm-viewer checkout --detach origin/main (after a fetch),
+#         systemctl --user restart hrm-viewer
+[Unit]
+Description=HRM Raw RR -- read-only recordings viewer (127.0.0.1:8771)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/hrm-viewer/app
+ExecStart=%h/hrm-fw/app/.venv/bin/python app.py --viewer --host 127.0.0.1 --port 8771 --recordings %h/hrm-fw/app/recordings
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
