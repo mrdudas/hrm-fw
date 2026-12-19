@@ -75,7 +75,7 @@
     const t = beats.t, m = new Uint8Array(t.length);
     for (const e of ecto || []) {
       if (!types.includes(e[1])) continue;
-      const want = e[0] - (e[3] || 0) / 1000;
+      const want = e[0];                        // the beat itself (recordings.ecto_on_beats)
       let k = nearest(t, want - 0.6), best = -1, bd = 0.6;
       for (; k < t.length && t[k] <= want + 0.6; k++) { const d = Math.abs(t[k] - want); if (d < bd) { bd = d; best = k; } }
       if (best >= 0) m[best] = 1;

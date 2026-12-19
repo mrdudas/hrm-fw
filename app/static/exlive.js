@@ -16,9 +16,14 @@
   const act = { t: [], spm: [] };      // cadence per 10 s bin
   let lastSteps = null, binK = null, binSteps = 0, liveT0 = null;
 
-  function add(t, rrList) {
+  function add(t, rrList, bt) {
     if (liveT0 == null) liveT0 = t;
-    // the packet arrives after its last beat: earlier RRs in it end earlier
+    if (bt && bt.length === rrList.length) {           // the hub's beat times (beatclock.py)
+      for (let i = 0; i < rrList.length; i++) { T.push(bt[i]); RR.push(rrList[i]); }
+      if (T.length > 60000) { T = T.slice(-40000); RR = RR.slice(-40000); }
+      return;
+    }
+    // older hub: the packet arrives after its last beat, earlier RRs in it end earlier
     let back = 0;
     for (let i = rrList.length - 1; i >= 0; i--) { T.push(null); RR.push(null); }
     for (let i = rrList.length - 1, j = T.length - 1; i >= 0; i--, j--) { T[j] = t - back / 1000; RR[j] = rrList[i]; back += rrList[i]; }

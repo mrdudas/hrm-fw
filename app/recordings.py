@@ -14,6 +14,7 @@ beat times + RR intervals and marks where beats were lost:
 Results are cached per file (path, size, mtime), so the session being
 recorded right now can be reviewed too -- it is re-read when it grew.
 """
+import bisect
 import json
 import math
 import os
@@ -91,7 +92,7 @@ def load_session(outdir, ses):
     if not os.path.exists(rr_path):
         raise FileNotFoundError(ses)
     beats = _cached(rr_path, _beats)
-    ecto = _cached(os.path.join(outdir, f"ectopy_{ses}.csv"), _ectopy) or []
+    ecto = ecto_on_beats(beats, _cached(os.path.join(outdir, f"ectopy_{ses}.csv"), _ectopy) or [])
     act = _cached(os.path.join(outdir, f"accel_{ses}.csv"), _activity) or {"t": [], "v": [], "spm": []}
     meta = {}
     try:
@@ -155,6 +156,44 @@ def _ectopy(path):
             out.append([float(r[0]), r[1], int(r[2] or 0), int(r[3] or 0)])
         except (ValueError, IndexError):
             continue
+    return out
+
+
+ECTO_MATCH_MS = 6      # |RR - coupling| + |next RR - pause| of the same beat
+ECTO_LOOK = 8          # beats before the report to look for it
+ECTO_MAX_LAG = 10.0    # s: a report this long after the beat is not about it
+
+
+def ecto_on_beats(beats, ecto):
+    """Strap ectopy reports -> rows on the beat they are about.
+
+    The CSV time is when the report arrived over BLE: one beat after the early
+    beat (the strap waits for the pause) plus the radio delay -- not when the
+    heart did anything. The report carries the early beat's coupling and pause,
+    which are that beat's RR and the next one: so the beat is found in the RR
+    series (before the report, best match within ECTO_MATCH_MS) and the row
+    takes its time. Rows: [beat time, type, coupling_ms, pause_ms, matched];
+    matched 0: no such RR pair (e.g. the strap left the beat out of the RR
+    stream) -- then the beat nearest arrival - pause, as before."""
+    t, rr = beats.get("t", []), beats.get("rr", [])
+    out = []
+    for e in ecto:
+        ta, typ, c, p = e[0], e[1], e[2], e[3]
+        j = bisect.bisect_right(t, ta + 0.05)
+        best, be = None, ECTO_MATCH_MS + 1e-9
+        for k in range(max(1, j - ECTO_LOOK), min(j + 1, len(t) - 1)):
+            err = abs(rr[k] - c) + abs(rr[k + 1] - p)
+            if err <= be and ta - t[k] <= ECTO_MAX_LAG:
+                best, be = k, err              # ties: the later beat
+        if best is not None:
+            out.append([t[best], typ, c, p, 1])
+            continue
+        want = ta - p / 1000.0
+        k = bisect.bisect_left(t, want)
+        near = [i for i in (k - 1, k) if 0 <= i < len(t) and abs(t[i] - want) < 0.6]
+        tb = t[min(near, key=lambda i: abs(t[i] - want))] if near else want
+        out.append([round(tb, 3), typ, c, p, 0])
+    out.sort(key=lambda r: r[0])
     return out
 
 

@@ -9,6 +9,9 @@ immediate snapshot instead of a blank dashboard.
 import asyncio
 import json
 import time
+from collections import deque
+
+from beatclock import BeatClock
 
 
 class Hub:
@@ -31,6 +34,13 @@ class Hub:
         self.ecg_duplicates = 0       # packets dropped as exact seq repeats
         self._ecg_batch = 20          # samples per ECG packet (a1b20003 raw_batch)
         self._acc_div = 10            # ECG ticks per accel sample (a1b20003 acc_div)
+        # beat times from the RR sums (arrival time is up to ~2 s off, see beatclock)
+        self._beatclock = BeatClock()
+        # recent beats, to put an ectopy report on the beat it is about
+        self._rr_beats = deque(maxlen=64)       # (beat time, rr ms) from 0x2A37
+        self._strap_beats = deque(maxlen=64)    # (ecg_index, rr ms) from a1b20006
+        self._strap_beat_at = 0.0               # arrival of the last a1b20006 beat
+        self._ecto_pending = []                 # (arrival, event) waiting for their beats
 
     # ---- broadcaster ------------------------------------------------------
     async def broadcaster(self):
@@ -149,10 +159,15 @@ class Hub:
 
     def publish_rr(self, hr, rr_list, contact="n/a"):
         t = time.time()
-        self.recorder.write_rr(t, hr, rr_list)
-        self._emit({"type": "rr", "t": t, "hr": hr,
-                    "rr": [round(x, 1) for x in rr_list], "contact": contact},
-                   snapshot_key="rr")
+        self.recorder.write_rr(t, hr, rr_list)   # raw: arrival time (review rebuilds)
+        bt, gap = self._beatclock.add(t, rr_list)
+        msg = {"type": "rr", "t": t, "hr": hr,
+               "rr": [round(x, 1) for x in rr_list], "bt": bt, "contact": contact}
+        if any(gap):
+            msg["gap"] = gap
+        self._emit(msg, snapshot_key="rr")
+        self._rr_beats.extend(zip(bt, rr_list))
+        self._ecto_flush(t)
 
     def publish_accel_batch(self, samples, steps, ecg_seq=None, ecg_off=None):
         """Accel samples (oldest first, one every acc_div ECG ticks). With v2 packets
@@ -171,8 +186,13 @@ class Hub:
 
     def publish_accel(self, x, y, z, steps, age=0.0, ecg_index=None, t_now=None):
         """`age`: seconds since the sample was taken (batched packets carry several).
-        `ecg_index`: the sample's position in the ECG stream, if the strap reports it."""
-        t = (t_now or time.time()) - age
+        `ecg_index`: the sample's position in the ECG stream, if the strap reports it
+        -- then its time is that ECG sample's (the strap's clock, as in the ECG CSV),
+        not the packet's arrival."""
+        if ecg_index is not None and self._ecg_t0 is not None:
+            t = self._ecg_t0 + ecg_index / self.ecg_fs
+        else:
+            t = (t_now or time.time()) - age
         self.recorder.write_accel(t, x, y, z, steps, ecg_index)
         msg = {"type": "accel", "t": t, "x": x, "y": y, "z": z, "steps": steps}
         if ecg_index is not None:
@@ -180,10 +200,50 @@ class Hub:
         self._emit(msg, snapshot_key="accel")
 
     def publish_ectopy(self, d: dict):
+        """The strap reports an early beat one beat late (it needs the pause) and
+        the radio adds its delay, so the arrival is not when it happened. The CSV
+        keeps the raw report (recordings.ecto_on_beats places it offline); live,
+        the event waits for its beats and goes out with the beat's time ("t",
+        "beat_t") and, with a1b20006, its ECG sample ("ecg_index")."""
         t = time.time()
         self.recorder.write_ectopy(t, d)
-        event = {"type": "ectopy", "t": t, **d}
-        self._emit(event, snapshot_key="ectopy")
+        self._ecto_pending.append((t, d))
+        self._ecto_flush(t)
+
+    ECTO_WAIT = 3.0          # s to wait for the beats of a report
+
+    @staticmethod
+    def _ecto_find(beats, c, p):
+        """Index of the beat whose RR is the coupling and the next one's the pause
+        (the latest one within 6 ms in all), or None. beats: [(pos, rr), ...].
+        Only among the newest beats: the report comes right after the pause, so
+        an older pair with the same RRs (a steady rhythm) is not it."""
+        best, be = None, 6.0
+        for k in range(max(1, len(beats) - 5), len(beats) - 1):
+            err = abs(beats[k][1] - c) + abs(beats[k + 1][1] - p)
+            if err <= be:
+                best, be = k, err
+        return best
+
+    def _ecto_flush(self, now):
+        keep = []
+        rr_beats, strap = list(self._rr_beats), list(self._strap_beats)
+        strap_live = now - self._strap_beat_at < 5.0
+        for ta, d in self._ecto_pending:
+            c, p = d["coupling_ms"], d["pause_ms"]
+            k = self._ecto_find(rr_beats, c, p)
+            j = self._ecto_find(strap, c, p) if strap_live else None
+            ready = k is not None and (j is not None or not strap_live)
+            if not ready and now - ta < self.ECTO_WAIT and d.get("type_name") != "NONE":
+                keep.append((ta, d))
+                continue
+            beat_t = rr_beats[k][0] if k is not None else None
+            event = {"type": "ectopy", "t": beat_t if beat_t is not None else ta,
+                     "rx_t": ta, "beat_t": beat_t, "matched": k is not None, **d}
+            if j is not None:
+                event["ecg_index"] = strap[j][0]
+            self._emit(event, snapshot_key="ectopy")
+        self._ecto_pending = keep
 
     def beat_ecg_index(self, r_index: int):
         """A strap-clock beat (a1b20006 r_sample_index, 32-bit, since the strap's
@@ -202,9 +262,18 @@ class Hub:
     def publish_beats(self, beats: list):
         """Beats from a1b20006: recorded with their strap-clock time (beat_<session>.csv)."""
         t = time.time()
+        live = []
         for d in beats:
             d["ecg_index"] = self.beat_ecg_index(d["r_index"])
             self.recorder.write_beat(t, d, self._ecg_t0)
+            if d["ecg_index"] is not None:
+                live.append({"ecg_index": d["ecg_index"], "rr": round(d["rr_ms"], 1)})
+                self._strap_beats.append((d["ecg_index"], d["rr_ms"]))
+                self._strap_beat_at = t
+        # to the browser too: the live ECG strip puts its beat dots on these
+        if live:
+            self._emit({"type": "beats", "t": t, "beats": live})
+        self._ecto_flush(t)
 
     def publish_battery(self, pct):
         t = time.time()

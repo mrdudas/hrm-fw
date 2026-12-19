@@ -39,7 +39,7 @@
   // results cached per recording carry this key; a change of the parameters invalidates them
   const paramsKey = (p = PARAMS) => `v${p.version}-w${p.win}-a${p.altFrac}-d${p.minDelta}-s${p.startRun}-e${p.endRun}-g${p.regular}-x${p.split}-r${p.rrMin}-${p.rrMax}`;
   const NORMAL = 0, SHORT = 1, LONG = 2;
-  const SUMMARY_FMT = 3;               // layout of the cached per-recording summary
+  const SUMMARY_FMT = 4;               // layout of the cached per-recording summary
   const CLASS = ["N", "ALT-SHORT", "ALT-LONG"];
 
   function median(a) {
@@ -54,13 +54,14 @@
   }
 
   /* Beats the strap called PVC (wide QRS): not "normal-QRS" beats. The strap reports
-   * a premature beat one beat late, when the pause after it is known, so the PVC is
-   * the beat about pause_ms before the report. ecto rows: [t, type, coupling_ms, pause_ms]. */
+   * a premature beat one beat late, when the pause after it is known; the server
+   * already moved each row onto that beat. ecto rows: [t of the beat, type,
+   * coupling_ms, pause_ms, matched]. */
   function pvcMask(beats, ecto) {
     const t = beats.t, m = new Uint8Array(t.length);
     for (const e of ecto || []) {
       if (e[1] !== "PVC") continue;
-      const want = e[0] - (e[3] || 0) / 1000;
+      const want = e[0];                        // the beat itself (recordings.ecto_on_beats)
       let k = lowerBound(t, want - 0.6), best = -1, bd = 0.6;
       for (; k < t.length && t[k] <= want + 0.6; k++) { const d = Math.abs(t[k] - want); if (d < bd) { bd = d; best = k; } }
       if (best >= 0) m[best] = 1;

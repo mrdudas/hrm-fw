@@ -238,9 +238,16 @@
   }
 
   // ---------- beats: R-peak snapping, RR points, ensemble average ----------
-  // search window around the newest ECG sample at the time the RR event arrived
-  // (both share the BLE link, so a stall delays them together)
+  // Where a beat is on the ECG:
+  //  - exact: the strap reports each beat's ECG sample (a1b20006 -> hub "beats",
+  //    ecg_index). Snap only within -EX_BACK..+EX_FWD of it: the strap's index is
+  //    a few samples off the peak (firmware before 41fcfc3: ~46 ms early).
+  //  - fallback (no beat stream): the newest ECG sample at the time the RR event
+  //    arrived, snapped in a wide window. Both share the BLE link, so a stall
+  //    delays them together -- but it is one guess per packet, not per beat.
   let SNAP_BACK = Math.round(0.35 * FS), SNAP_FWD = Math.round(0.12 * FS);
+  let EX_BACK = Math.round(0.04 * FS), EX_FWD = Math.round(0.08 * FS);
+  let beatStreamAt = -1e9;                  // last exact beat (now()); RR dots off while fresh
   // Signal-averaged beat: every segment is one continuous piece of ECG aligned on
   // its R peak (0 ms), from AVG_T0 to AVG_T1 -- long enough to hold the next beat.
   // The first beat (up to half a beat period after R) is shown as the mean. The
@@ -271,6 +278,7 @@
     ecgLast = -1; ecgLastBase = null; ecgLastLen = 0; ecgLastArrival = 0;
     accE.fill(NaN);                          // accel ECG positions referred to the old index space
     SNAP_BACK = Math.round(0.35 * FS); SNAP_FWD = Math.round(0.12 * FS);
+    EX_BACK = Math.round(0.04 * FS); EX_FWD = Math.round(0.08 * FS);
     pendingBeats.length = 0; beatDots.length = 0;
     pendingEcto.length = 0;                  // their sample indices are gone
     lastR = -1e9;
@@ -286,8 +294,9 @@
       const lastRr = msg.rr[msg.rr.length - 1];
       setText("rr", Math.round(lastRr));
       stream("rr", msg.rr.slice());
-      hrvAdd(msg.rr);
-      if (!msg.replay) { RRHist.add(msg.t, msg.rr); ExLive.add(msg.t, msg.rr); }
+      hrvAdd(msg.rr, msg.bt, msg.gap);
+      const tLast = msg.bt && msg.bt.length ? msg.bt[msg.bt.length - 1] : msg.t;   // the last beat
+      if (!msg.replay) { RRHist.add(tLast, msg.rr); ExLive.add(msg.t, msg.rr, msg.bt); }
     }
   }
 
@@ -312,21 +321,29 @@
   const trend = { t: [], rmssd: [], dabs: [], hr: [] };   // one entry per beat
   let trendT0 = null;                    // first beat: left edge while the window fills
   let trendPlots = null, trendDirty = false, trendDrawn = 0;
-  function hrvAdd(rrs) {
+  // Beat times: the hub's (beatclock.py: RR sums on the strap's clock). The
+  // arrival time is not the beat time -- a Polar H9 sends on a fixed 1 s tick,
+  // 0-2 RRs a packet, so arrival puts beats up to ~2 s off and out of order.
+  // Fallback for an older hub: the last beat is "now", earlier ones step back.
+  function hrvAdd(rrs, bts, gaps) {
     const tArr = now();
-    // several RRs in one notification: the last beat is "now", earlier ones step back
-    const times = rrs.map(() => tArr);
-    for (let k = rrs.length - 2; k >= 0; k--) times[k] = times[k + 1] - rrs[k + 1] / 1000;
+    let times = bts && bts.length === rrs.length ? bts : null;
+    if (!times) {
+      times = rrs.map(() => tArr);
+      for (let k = rrs.length - 2; k >= 0; k--) times[k] = times[k + 1] - rrs[k + 1] / 1000;
+    }
     rrs.forEach((rr, k) => {
       const t = times[k], prev = hrvPrev;
-      const linked = prev && t - prev.t < rr / 1000 + 3;
+      if (prev && t <= prev.t) return;                     // replayed / duplicate beat
+      const linked = prev && !(gaps && gaps[k]) && t - prev.t < rr / 1000 + 3;
       const ok = rr >= 300 && rr <= 2000 && (!linked || Math.abs(rr - prev.rr) <= 0.2 * prev.rr);
       const beat = { t, rr, ok, chain: ok && linked && prev.ok };
       hrvBeats.push(beat);
       hrvPrev = beat;
       hrvTrendAdd(beat, prev);
     });
-    while (hrvBeats.length && hrvBeats[0].t < tArr - HRV_WIN) hrvBeats.shift();
+    const tEnd = times[times.length - 1];               // the window ends at the last beat
+    while (hrvBeats.length && hrvBeats[0].t < tEnd - HRV_WIN) hrvBeats.shift();
     hrvUpdate();
   }
   // beats inside an RR alternans episode (altlive.js) stay out of RMSSD / SDNN / pNN50
@@ -470,14 +487,15 @@
     for (let k = 0; k < pendingBeats.length; ) {
       const b = pendingBeats[k];
       const nb = b.nb;
-      if (!ecgLive() || nb < 0) {                     // no ECG to snap the beat to
+      if (!ecgLive() || !(nb >= 0)) {                 // no ECG to snap the beat to
         pendingBeats.splice(k, 1); continue;
       }
-      if (ecgLast < nb + SNAP_FWD) { k++; continue; } // wait for the samples after the beat
+      const back = b.exact ? EX_BACK : SNAP_BACK, fwd = b.exact ? EX_FWD : SNAP_FWD;
+      if (ecgLast < nb + fwd) { k++; continue; }      // wait for the samples after the beat
       pendingBeats.splice(k, 1);
       const base = localBaseline(nb);
       let best = -1, bestv = -Infinity;
-      for (let j = nb - SNAP_BACK; j <= nb + SNAP_FWD; j++) {
+      for (let j = nb - back; j <= nb + fwd; j++) {
         const v = ecgAt(j);
         if (v === v && v - base > bestv) { bestv = v - base; best = j; }
       }
@@ -498,7 +516,7 @@
       // wait for the beats after the event; a stalled stream gets what there is
       if (ecgLast < p.n0 + ECTO_POST * FS && now() - p.ta < ECTO_POST + 3) { k++; continue; }
       pendingEcto.splice(k, 1);
-      ectoCapture(p.ev, p.n0);
+      ectoCapture(p.ev, p.n0, p.rx);
     }
     while (beatDots.length && beatDots[0] <= ecgLast - RING) beatDots.shift();
   }
@@ -1177,9 +1195,22 @@
   function applyStream(kind, msg, ta) {
     if (kind === "ecg") pushEcg(msg, ta);
     else if (kind === "accel") pushAccel(msg, ta);
-    else if (kind === "rr") pendingBeats.push({ ta, rr: msg, nb: ecgLast });
+    else if (kind === "rr") {
+      if (ta - beatStreamAt > 5) pendingBeats.push({ ta, rr: msg, nb: ecgLast });
+    } else if (kind === "beats") {
+      for (const b of msg.beats) {
+        const nb = hubToClientEcg(b.ecg_index);
+        if (Number.isFinite(nb)) { pendingBeats.push({ ta, nb, exact: true }); beatStreamAt = ta; }
+      }
+    }
     else if (kind === "link") accLinkBroken = true;
-    else if (kind === "ecto") pendingEcto.push({ ev: msg, n0: ecgLast, ta });
+    else if (kind === "ecto") {
+      // the early beat's ECG sample from the hub (a1b20006): exact; else the
+      // newest sample at arrival bounds the search (older firmware)
+      const rx = msg.ecg_index != null ? hubToClientEcg(msg.ecg_index) : NaN;
+      const n0 = Number.isFinite(rx) ? Math.round(rx + msg.pause_ms / 1000 * FS) : ecgLast;
+      pendingEcto.push({ ev: msg, n0, rx, ta });
+    }
   }
 
   function oldestTime() {
@@ -1414,12 +1445,19 @@
   let ectoPlot = null, ectoSel = null;     // the event shown
   const ectoCls = (name) => name === "PVC" ? "pvc" : name === "PAC" ? "pac" : "art";
 
-  function ectoCapture(ev, n0) {
+  // rx: the early beat's sample from the hub (a1b20006 beat matched to the
+  // report) -- the dot there; NaN: older firmware, search near n0 (arrival).
+  function ectoCapture(ev, n0, rx) {
     const pause = ev.pause_ms / 1000 * FS, coup = ev.coupling_ms / 1000 * FS;
-    // the early beat: the R whose intervals before and after are the reported
-    // coupling and pause, the pause ending at about the notification
     let r0 = null, err = 0.12 * FS;
-    for (let k = 1; k + 1 < beatDots.length; k++) {
+    if (Number.isFinite(rx)) {
+      r0 = Math.round(rx);
+      let d = 0.1 * FS;                                  // the snapped dot of that beat
+      for (const n of beatDots) if (Math.abs(n - rx) < d) { d = Math.abs(n - rx); r0 = n; }
+    }
+    // else the early beat: the R whose intervals before and after are the
+    // reported coupling and pause, the pause ending at about the notification
+    for (let k = 1, found = r0 != null; !found && k + 1 < beatDots.length; k++) {
       const r = beatDots[k], next = beatDots[k + 1];
       if (next < n0 - 0.7 * FS || next > n0 + 0.2 * FS) continue;
       const e = Math.abs(r - beatDots[k - 1] - coup) + Math.abs(next - r - pause);
@@ -1741,6 +1779,7 @@
     switch (msg.type) {
       case "ecg": stream("ecg", msg); break;
       case "rr": onRr(msg); break;
+      case "beats": stream("beats", msg); break;
       case "accel": setText("steps", msg.steps); stream("accel", msg); if (!msg.replay) ExLive.steps(msg.t, msg.steps); break;
       case "ectopy": onEctopy(msg); break;
       case "battery": onBattery(msg); break;

@@ -31,7 +31,7 @@
     const t = beats.t, m = new Uint8Array(t.length);
     for (const e of ecto || []) {
       if (!types.includes(e[1])) continue;
-      const want = e[0] - (e[3] || 0) / 1000;
+      const want = e[0];                        // the beat itself (recordings.ecto_on_beats)
       let lo = 0, hi = t.length;
       while (lo < hi) { const k = (lo + hi) >> 1; if (t[k] < want - 0.6) lo = k + 1; else hi = k; }
       let best = -1, bd = 0.6;
